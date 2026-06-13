@@ -46,6 +46,13 @@
     background:#0a0d12; color:var(--text); font-size:16px; outline:none; margin-bottom:12px;
   }
   input[type=text]:focus{border-color:var(--neon);}
+  .cfg{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;}
+  .cfg label{font-size:11px; color:var(--dim); letter-spacing:.08em; text-transform:uppercase; display:flex; flex-direction:column; gap:6px;}
+  .cfg input[type=number]{
+    padding:10px 12px; border-radius:10px; border:1px solid var(--line);
+    background:#0a0d12; color:var(--text); font-size:16px; outline:none; width:100%;
+  }
+  .cfg input[type=number]:focus{border-color:var(--neon);}
   input.code{ text-transform:uppercase; letter-spacing:.45em; text-align:center; font-weight:700; font-size:22px;}
   .btn{
     display:inline-block; width:100%; padding:13px; border-radius:10px; border:none; cursor:pointer;
@@ -101,6 +108,11 @@
   .pcard.dead::after{
     content:"GAME OVER"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
     font-weight:800; letter-spacing:.25em; color:var(--neon2); background:rgba(7,9,13,.65); font-size:13px;
+  }
+  .pcard.spec{opacity:.6;}
+  .pcard.spec::after{
+    content:"SPECTATOR"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-weight:800; letter-spacing:.25em; color:var(--cyan); background:rgba(7,9,13,.6); font-size:12px;
   }
   .pname{font-weight:700; font-size:15px; display:flex; justify-content:space-between; align-items:center;}
   .pname .st{font-size:11px; color:var(--dim); font-weight:600; letter-spacing:.1em;}
@@ -222,6 +234,10 @@
     <div class="roomcode" id="lobby-code" title="Copy code">----</div>
     <div class="chips" id="lobby-players"></div>
     <div id="lobby-host-controls" style="display:none;">
+      <div class="cfg">
+        <label>Round timer (seconds)<input type="number" id="cfg-time" value="180" min="15" max="600" step="15"></label>
+        <label>Game over at score<input type="number" id="cfg-elim" value="-10" min="-99" max="-1"></label>
+      </div>
       <button class="btn" id="btn-start" disabled>Start Game</button>
       <p class="hint" style="text-align:center;">Need at least 2 players. Recommended: 5.</p>
     </div>
@@ -307,8 +323,8 @@ const PEER_OPTS = {debug:1, config:{iceServers:[
   {urls:"turn:standard.relay.metered.ca:443", username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"},
   {urls:"turns:standard.relay.metered.ca:443?transport=tcp", username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"}
 ]}};
-const ROUND_MS = 180000;                 // 3 minutes
-const ELIM_SCORE = -10;
+const DEF_ROUND_MS = 180000;             // default 3 minutes
+const DEF_ELIM = -10;                    // default elimination score
 const $ = s => document.querySelector(s);
 
 let peer = null;
@@ -327,7 +343,7 @@ function newState(){
   return {
     phase:"lobby",                       // lobby | pick | reveal | over
     round:0, players:[],                 // {id,name,score,alive,picked,offline}
-    elim:0, timerEnd:0, now:0,
+    elim:0, allRules:false, elimScore:DEF_ELIM, roundMs:DEF_ROUND_MS, timerEnd:0, now:0,
     reveal:null, gameWinner:null
   };
 }
@@ -345,6 +361,7 @@ function show(id){
 function esc(s){ const d=document.createElement("div"); d.textContent=s; return d.innerHTML; }
 function me(){ return S ? S.players.find(p=>p.id===myId) : null; }
 function alivePlayers(){ return S.players.filter(p=>p.alive); }
+function ruleLv(){ return S ? (S.allRules ? 3 : S.elim) : 0; }
 
 /* ================= GAME LOGIC (host) ================= */
 function resolveRound(){
@@ -360,7 +377,7 @@ function resolveRound(){
 
   // ---- Rule 3: 0 vs 100 instant win (active after 3 eliminations, 2 players left)
   let instant = false;
-  if (S.elim >= 3 && alive.length === 2 && submitted.length === 2){
+  if (ruleLv() >= 3 && alive.length === 2 && submitted.length === 2){
     const [a,b] = submitted;
     if ((a.n===0 && b.n===100) || (a.n===100 && b.n===0)){
       instant = true;
@@ -383,7 +400,7 @@ function resolveRound(){
 
     // ---- Rule 1: duplicates disqualified (active after 1 elimination)
     const dq = new Set();
-    if (S.elim >= 1 && submitted.length > 1){
+    if (ruleLv() >= 1 && submitted.length > 1){
       const count = {};
       submitted.forEach(e => count[e.n]=(count[e.n]||0)+1);
       submitted.forEach(e => { if(count[e.n] > 1) dq.add(e.p.id); });
@@ -401,7 +418,7 @@ function resolveRound(){
 
     // ---- Rule 2: exact target hit doubles the loss (active after 2 eliminations)
     let penalty = 1;
-    if (S.elim >= 2 && target !== null){
+    if (ruleLv() >= 2 && target !== null){
       const rt = Math.round(target);
       if (winners.some(w => secretPicks[w.id] === rt)){
         penalty = 2;
@@ -426,13 +443,13 @@ function resolveRound(){
   // ---- apply deltas + eliminations
   const prevElim = S.elim;
   S.players.forEach(p => {
-    if (deltas[p.id]) p.score = Math.max(ELIM_SCORE, p.score + deltas[p.id]);
-    if (p.alive && p.score <= ELIM_SCORE){
+    if (deltas[p.id]) p.score = Math.max(S.elimScore, p.score + deltas[p.id]);
+    if (p.alive && p.score <= S.elimScore){
       p.alive = false;
-      notes.push({t:"elim", txt:`${p.name} reached -10. GAME OVER for ${p.name}.`});
+      notes.push({t:"elim", txt:`${p.name} reached ${S.elimScore}. GAME OVER for ${p.name}.`});
     }
   });
-  S.elim = S.players.filter(p=>!p.alive).length;
+  S.elim = S.players.filter(p=>!p.alive && !p.spec).length;
 
   // ---- announce newly unlocked rules
   const RULE_AT = {
@@ -440,7 +457,7 @@ function resolveRound(){
     2:"NEW RULE: hitting the exact target (rounded) makes all losers lose 2 points.",
     3:"NEW RULE: if someone picks 0, an opponent picking 100 wins instantly."
   };
-  for (let k = prevElim+1; k <= S.elim; k++) if (RULE_AT[k]) notes.push({t:"rule", txt:RULE_AT[k]});
+  if (!S.allRules) for (let k = prevElim+1; k <= S.elim; k++) if (RULE_AT[k]) notes.push({t:"rule", txt:RULE_AT[k]});
 
   // ---- build reveal payload
   S.reveal = {
@@ -476,7 +493,7 @@ function startRound(){
   S.reveal = null;
   secretPicks = {};
   S.players.forEach(p => p.picked = false);
-  S.timerEnd = Date.now() + ROUND_MS;
+  S.timerEnd = Date.now() + (S.roundMs || DEF_ROUND_MS);
   hostDeadline = S.timerEnd;
   stopHostTimer();
   hostTick = setInterval(()=>{ if(Date.now() >= hostDeadline){ resolveRound(); } }, 500);
@@ -519,12 +536,13 @@ function createRoom(name){
     conn.on("data", raw => {
       let m; try{ m = JSON.parse(raw); }catch(e){ return; }
       if (m.t === "join"){
-        if (S.phase !== "lobby"){ try{conn.send(JSON.stringify({t:"reject", why:"Game already in progress."}));}catch(e){} return; }
-        if (S.players.length >= 8){ try{conn.send(JSON.stringify({t:"reject", why:"Room is full (8 max)."}));}catch(e){} return; }
+        if (S.players.length >= 12){ try{conn.send(JSON.stringify({t:"reject", why:"Room is full."}));}catch(e){} return; }
+        if (S.phase === "lobby" && S.players.filter(p=>!p.spec).length >= 8){ try{conn.send(JSON.stringify({t:"reject", why:"Room is full (8 players max)."}));}catch(e){} return; }
         let nm = String(m.name||"Player").slice(0,14) || "Player";
         while (S.players.some(p=>p.name===nm)) nm += "2";
         conns[conn.peer] = conn;
-        S.players.push({id:conn.peer, name:nm, score:0, alive:true, picked:false, offline:false});
+        const spec = S.phase !== "lobby";   // joining mid-game = spectator
+        S.players.push({id:conn.peer, name:nm, score:0, alive:!spec, spec:spec, picked:false, offline:false});
         broadcast(); render();
       } else if (m.t === "pick"){
         hostHandlePick(conn.peer, m.n);
@@ -534,7 +552,7 @@ function createRoom(name){
       delete conns[conn.peer];
       const p = S && S.players.find(x=>x.id===conn.peer);
       if (!p) return;
-      if (S.phase === "lobby"){ S.players = S.players.filter(x=>x.id!==conn.peer); }
+      if (S.phase === "lobby" || p.spec){ S.players = S.players.filter(x=>x.id!==conn.peer); }
       else { p.offline = true; }
       broadcast(); render();
     });
@@ -606,10 +624,10 @@ function render(){
   // players
   const my = me();
   $("#game-players").innerHTML = S.players.map(p => {
-    const fill = Math.min(100, (-p.score)/10*100);
+    const fill = Math.max(0, Math.min(100, (-p.score)/(-(S.elimScore||DEF_ELIM))*100));
     const st = !p.alive ? "" : (p.offline ? '<span class="st">OFFLINE</span>'
               : (S.phase==="pick" ? (p.picked ? '<span class="st in">LOCKED ✓</span>' : '<span class="st">THINKING…</span>') : ""));
-    return `<div class="pcard ${p.id===myId?"me":""} ${p.alive?"":"dead"}">
+    return `<div class="pcard ${p.id===myId?"me":""} ${p.spec?"spec":(p.alive?"":"dead")}">
       <div class="pname"><span>${esc(p.name)}</span>${st}</div>
       <div class="score">Score <b>${p.score}</b></div>
       <div class="gauge"><div style="width:${fill}%"></div></div>
@@ -619,7 +637,9 @@ function render(){
 
   // pick area
   if (S.phase==="pick"){
-    if (my && !my.alive){
+    if (my && my.spec){
+      $("#pickarea").innerHTML = `<div class="locked">Spectating — you'll join when the host starts the next game.</div>`;
+    } else if (my && !my.alive){
       $("#pickarea").innerHTML = `<div class="locked">You have been eliminated. Spectating…</div>`;
     } else if (my && my.picked){
       $("#pickarea").innerHTML = `<div class="locked"><b>Number locked in.</b><br><br>Waiting for the other players…</div>`;
@@ -642,9 +662,9 @@ function render(){
     $("#over-who").innerHTML = S.gameWinner
       ? `Winner: <b style="color:var(--gold)">${esc(S.gameWinner)}</b>` : "No survivors.";
     $("#over-players").innerHTML = S.players.map(p => `
-      <div class="pcard ${p.alive?"":"dead"}">
+      <div class="pcard ${p.spec?"spec":(p.alive?"":"dead")}">
         <div class="pname"><span>${esc(p.name)}</span></div>
-        <div class="score">Final <b>${p.score}</b></div>
+        <div class="score">Final <b>${p.spec?"—":p.score}</b></div>
       </div>`).join("");
     $("#btn-again").style.display = isHost ? "block" : "none";
     $("#over-hint").textContent = isHost ? "" : "The host can restart the game.";
@@ -719,19 +739,24 @@ function openReveal(final){
 }
 
 /* rules modal */
-const BASE_RULES = `All players pick an integer from 0–100 within the 3-minute limit.
+function fmtT(ms){ const m = Math.floor(ms/60000), s = Math.round(ms%60000/1000); return `${m}:${String(s).padStart(2,"0")}`; }
+function baseRules(){
+  const es = S ? S.elimScore : DEF_ELIM, rm = S ? S.roundMs : DEF_ROUND_MS;
+  return `All players pick an integer from 0–100 within the time limit (${fmtT(rm)}).
 Target = (average of all picks) × 0.8. The player closest to the target wins the round.
-Everyone else loses 1 point. Reach -10 and it's GAME OVER (elimination).
+Everyone else loses 1 point. Reach ${es} and it's GAME OVER (elimination).
 The last player standing clears the game.`;
+}
 function renderRules(){
-  const elim = S ? S.elim : 0;
+  const elim = S ? (S.allRules ? 3 : S.elim) : 0;
   const items = [
-    {at:0, t:"Base Rules", x:BASE_RULES, base:true},
+    {at:0, t:"Base Rules", x:baseRules(), base:true},
     {at:1, t:"Rule ♦ 1 — unlocked after 1 elimination", x:"If two or more players choose the same number, those players are disqualified from the round and automatically lose a point."},
     {at:2, t:"Rule ♦ 2 — unlocked after 2 eliminations", x:"If a player hits the exact target (rounded to a whole number), all losers lose 2 points instead of 1."},
     {at:3, t:"Rule ♦ 3 — unlocked after 3 eliminations", x:"If one player chooses 0, an opponent can secure an instant win by choosing 100."}
   ];
-  $("#rules-list").innerHTML = items.map(r => `
+  const pre = (S && S.allRules) ? '<div class="note rule" style="margin-bottom:10px;">2-player game — all escalation rules are active from the start.</div>' : "";
+  $("#rules-list").innerHTML = pre + items.map(r => `
     <div class="rule-item ${r.base?"base":(elim>=r.at?"on":"off")}">
       <div class="rt">${r.t}${!r.base && elim<r.at ? " 🔒":""}</div>${esc(r.x).replace(/\n/g,"<br>")}
     </div>`).join("");
@@ -765,15 +790,22 @@ $("#btn-join").onclick = () => {
 };
 $("#btn-start").onclick = () => {
   if (!isHost || S.players.length < 2) return;
+  const tIn = parseInt($("#cfg-time").value, 10);
+  S.roundMs = Math.min(600, Math.max(15, isNaN(tIn) ? 180 : tIn)) * 1000;
+  let eIn = parseInt($("#cfg-elim").value, 10);
+  if (isNaN(eIn)) eIn = DEF_ELIM;
+  if (eIn > 0) eIn = -eIn;                // accept "10" as "-10"
+  S.elimScore = Math.min(-1, Math.max(-99, eIn));
+  S.allRules = S.players.length === 2;   // 2-player game: every rule active from round 1
   mySel=null; myLocked=false;
   show("#scr-game");
   startRound();
 };
 $("#btn-again").onclick = () => {
   if (!isHost) return;
-  S.phase="lobby"; S.round=0; S.elim=0; S.reveal=null; S.gameWinner=null;
+  S.phase="lobby"; S.round=0; S.elim=0; S.allRules=false; S.reveal=null; S.gameWinner=null;
   S.players = S.players.filter(p=>!p.offline);
-  S.players.forEach(p=>{ p.score=0; p.alive=true; p.picked=false; });
+  S.players.forEach(p=>{ p.score=0; p.alive=true; p.picked=false; p.spec=false; });
   mySel=null; myLocked=false;
   $("#ov-reveal").classList.remove("active");
   show("#scr-lobby"); broadcast(); render();
