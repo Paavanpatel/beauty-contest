@@ -298,13 +298,14 @@
 "use strict";
 /* ================= CONSTANTS / STATE ================= */
 const PREFIX = "aib-bc-kd77-";          // namespace for PeerJS ids
-// Extra STUN/TURN servers help iPhones/iPads on cellular connect through carrier NAT
+// STUN/TURN relay (metered.ca) lets players on different networks/cellular connect
 const PEER_OPTS = {debug:1, config:{iceServers:[
   {urls:"stun:stun.l.google.com:19302"},
-  {urls:"stun:global.stun.twilio.com:3478"},
-  {urls:"turn:openrelay.metered.ca:80",  username:"openrelayproject", credential:"openrelayproject"},
-  {urls:"turn:openrelay.metered.ca:443", username:"openrelayproject", credential:"openrelayproject"},
-  {urls:"turn:openrelay.metered.ca:443?transport=tcp", username:"openrelayproject", credential:"openrelayproject"}
+  {urls:"stun:stun.relay.metered.ca:80"},
+  {urls:"turn:standard.relay.metered.ca:80",  username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"},
+  {urls:"turn:standard.relay.metered.ca:80?transport=tcp", username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"},
+  {urls:"turn:standard.relay.metered.ca:443", username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"},
+  {urls:"turns:standard.relay.metered.ca:443?transport=tcp", username:"cda4ee5ef4fd078b1259cc3f", credential:"44Efa6639yPSE51w"}
 ]}};
 const ROUND_MS = 180000;                 // 3 minutes
 const ELIM_SCORE = -10;
